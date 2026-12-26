@@ -21,7 +21,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Build release without local source paths
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$HOME=home --remap-path-prefix=$PWD=." \
+            cargo build --release --locked --target ${{ matrix.target }}
+          if LC_ALL=C grep -aFq "$HOME/" "target/${{ matrix.target }}/release/stew"; then
+            echo "Found a home directory path in the release binary" >&2
+            exit 1
+          fi
       - name: Package
         run: |
           name="stew-${GITHUB_REF_NAME}-${{ matrix.target }}"
