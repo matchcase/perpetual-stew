@@ -1,16 +1,16 @@
 # Perpetual Stew
 
-**A package manager for the personal apps your coding agents build for you.**
+**Update dependencies, run checks, and grow your personal apps in a separate Git worktree.** Give each app a wishlist, pick a coding agent, and review every change from one CLI.
 
-You asked Claude for an emoji picker, Codex for a script that tidies your bank exports, OpenCode for a tray widget. They work, so you stopped touching them. Months later the dependencies are stale, the ideas you had for them are forgotten, a much better model is out, and you can't remember which laptop the widget lives on.
+You asked an agent for an emoji picker, a script that tidies bank exports, or a tray widget. They work, so you stop touching them. Months later dependencies are stale, the ideas you had are forgotten, a stronger model ships, and you can't remember which laptop the widget lives on.
 
 `stew` keeps those apps alive, the way a perpetual stew is never emptied and keeps cooking:
 
-- **Healthy.** On a schedule it updates dependencies and runs security audits, and it has an agent fix whatever breaks. Auto-merges require a passing `test` command, and agent edits wait for `stew accept` by default.
-- **Growing.** Each app has a wishlist. An agent works through it over time. When a wish is too hard for today's model, it waits and is retried automatically once you switch to a newer one.
-- **Organized.** One list of every app, with categories, status, history and changes waiting for review.
-- **Everywhere.** The registry syncs across your devices through a git remote you own. Apps are cloned and installed on each machine.
-- **Agent-agnostic.** Works with Claude Code, Codex, OpenCode, Antigravity and Gemini CLI, or any agent you can run from a shell. Your agents also learn about stew, so they register the apps they build for you.
+- **Healthy.** Runs dependency updates and security audits on a schedule, then invokes an agent to fix breakage. Auto-merge requires a configured `test` command; agent-authored edits wait for `stew accept` by default.
+- **Growing.** Each app keeps a wishlist in `stew.toml`. Wishes that today's model can't finish wait and become eligible again when you switch to a newer model.
+- **Organized.** One view across all your apps, with categories, status, run history, and pending diffs.
+- **Multi-device.** The registry syncs through a Git remote you own. `stew sync` clones apps with remotes onto each machine, and `stew install` builds and installs them locally.
+- **Agent-agnostic.** Ships presets for Claude Code, Codex, OpenCode, Antigravity, and Gemini CLI, plus custom CLI templates and a stdio MCP server.
 
 ```
 $ stew
@@ -24,175 +24,159 @@ tray-weather  due     1       9d ago  desktop      Weather in the system tray
 
 ## Install
 
-Install the `stew` binary from GitHub with Git and Rust 1.89 or newer.
+Requires Git and Rust 1.89 or newer to build from source:
 
 ```sh
 cargo install --git https://github.com/matchcase/perpetual-stew --locked
 ```
 
-If you already have a local checkout, run this from its root instead.
+From a local checkout, run `cargo install --path . --locked`. Prebuilt Linux and macOS archives are published on [GitHub Releases](https://github.com/matchcase/perpetual-stew/releases).
 
-```sh
-cargo install --path . --locked
-```
-
-Once published on crates.io, you can also run `cargo install perpetual-stew`.
-
-Check [GitHub Releases](https://github.com/matchcase/perpetual-stew/releases) for prebuilt Linux and macOS binaries. Stew uses Git to track changes. You'll need a coding agent CLI for wishes and fixes. Dependency updates that pass verification can run without an agent.
+You need a coding agent CLI for wishes, audits, and build fixes. Dependency updates that pass verification can run without an agent.
 
 ## Quick start
 
-[Try the 30-second demo](docs/DEMO.md) to register a sample app and add a wish in a temporary registry. No agent or account required.
+Adopt an app, add a wish, and run one maintenance pass:
 
 ```sh
 stew init                                   # set up on this device
-stew adopt ~/code/emoji-pick -c desktop     # register an app (detects build/test commands)
+stew adopt ~/code/emoji-pick -c desktop     # register an app (writes stew.toml)
 stew wish emoji-pick "fuzzy search, so 'thmb' finds 👍" -p high
-stew status                                 # check the app and its open wish count
-stew tend emoji-pick                        # update deps, then an agent works on the wish
-stew review emoji-pick                      # read the diff
-stew accept emoji-pick                      # merge it (or: stew reject)
+stew status                                 # check status and open wishes
+stew tend emoji-pick                        # update deps, then let an agent work on the wish
+stew review emoji-pick                      # inspect the diff on branch stew/<run-id>
+stew accept emoji-pick                      # merge into your branch (or: stew reject)
+```
 
-stew schedule install                       # tend everything automatically, daily
-stew hook install                           # teach your agents about stew
-stew init --remote git@github.com:you/stew-registry.git   # sync across devices
+To try `stew` in an isolated temporary directory first (no coding agent or remote needed), see the [30-second local demo](docs/DEMO.md). Running it produces:
+
+```
+$ stew init
+ok created the registry at /tmp/stew.XXXXXX/registry/data/registry
+...
+$ stew adopt emoji-pick -c desktop
+ok adopted emoji-pick (/tmp/stew.XXXXXX/emoji-pick)
+$ stew wish emoji-pick "Find 👍 when I type thmb"
+ok wish #1 added to emoji-pick
+$ stew status
+PACKAGE     STATUS  WISHES  TENDED  CATEGORIES  DESCRIPTION
+emoji-pick  due     1       never   desktop
+```
+
+Once an app is working smoothly, add automation and cross-device sync as needed:
+
+```sh
+stew schedule install                       # tend due apps daily via systemd, launchd, or cron
+stew hook install                           # teach your agents to adopt apps and record wishes
+stew init --remote git@github.com:you/stew-registry.git
 ```
 
 ## How tending works
 
-`stew tend` never touches your checkout while it works:
+`stew tend` runs in a throwaway Git worktree so your active branch is untouched during maintenance:
 
 ```
 git worktree on a throwaway branch (stew/<run-id>)
-  1. dependency update        cargo update / npm update / uv lock --upgrade / go get -u ...   (no agent, no tokens)
-  2. security audit           cargo audit / npm audit / govulncheck, when available
-  3. verify                   your build and test commands, run by stew
-  4. agent, if needed         fixes the build, addresses audit findings, grants wishes
-  5. verify again             stew runs the commands itself; the agent's say-so isn't enough
-  6. commit on the branch     dependency-only updates that pass merge on their own;
-                              agent-written changes wait for `stew accept` unless you opt in to auto_merge
+  1. dependency update   cargo update / npm update / uv lock --upgrade / go get -u ... (no agent)
+  2. security audit      cargo audit / npm audit / govulncheck, when configured
+  3. verify              build and test commands from stew.toml, run by stew
+  4. agent, if needed    fixes broken builds, addresses audit findings, grants eligible wishes
+  5. verify again        stew runs the commands itself; the agent's say-so isn't enough
+  6. commit & policy     verified dep-only updates auto-merge by default (if a test command exists);
+                         agent changes wait for `stew accept` unless auto_merge = true
 ```
 
-If verification fails, the agent sees the failure and gets another round (`max_rounds`, default 2). If it still fails, the branch is discarded and the diff is saved to the run's log.
+If verification fails, the agent sees the failure tail and gets another round (`max_rounds`, default `2`). If verification still fails, the branch is discarded and the diff is saved to `<data>/logs/<run-id>.diff`.
 
 ## Wishes and future models
 
 ```sh
 stew wish tray-weather "show tomorrow's forecast on hover"
-stew wish tray-weather "rewrite as a native GTK4 app" --later   # leave it for a future model
+stew wish tray-weather "rewrite as a native GTK4 app" --later   # wait for a future model
 stew wishes tray-weather
 ```
 
-When an agent tries a wish and doesn't finish it, stew records which **model** tried. That wish isn't retried by the same model; it waits. When a stronger model ships, change one line:
+Stew tracks wish outcomes explicitly:
+
+- **Completed wishes:** marked `done` in `stew.toml` on the run's branch only when the agent explicitly lists them in `.stew-report.json` and verification succeeds without an agent error exit.
+- **Unfinished, failed, rejected, or deferred wishes:** stay `open`, and stew records the **model** that tried (or deferred) them. That model skips them on future runs until you change the configured model (or upgrade an unpinned agent CLI whose version stands in for its default model).
+- **Missing or invalid report:** if the agent leaves no valid `.stew-report.json`, stew does **not** assume attempted wishes were finished. They stay `open`, the run is held for review (never auto-merged), and you can mark completed ones after reviewing with `stew wish <app> --done <id>`.
+- **Agent execution errors:** if the agent fails to start or exits non-zero without editing the worktree, the run is recorded as `agent-error` and is not held against the wish, so the same model retries next time. If the agent exits non-zero after leaving edits, stew keeps those edits as uncertain agent work and holds them for review.
+- **Apps without configured checks:** if `stew.toml` defines neither `build` nor `test`, verification has no command to run; stew flags the branch as unverified and always leaves it for review.
+
+When a stronger model ships, change one line in your config file and every waiting wish across all your apps becomes eligible again:
 
 ```toml
-# ~/.config/perpetual-stew/config.toml
 [agents.claude]
 model = "claude-opus-5-5"
 ```
 
-Every waiting wish, across all your apps, becomes eligible again. If you don't pin a model, the agent CLI's version stands in for it, because CLI upgrades usually bring new default models.
+## Agents and configuration
 
-## Agents
+`stew` ships presets for Claude Code, Codex CLI, OpenCode, Antigravity CLI, and Gemini CLI, and supports any custom shell CLI under `[agents.<name>]`. Run `stew agents` to inspect detected tools, `stew hook install` to teach agents about `stew`, or `stew mcp` for stdio MCP integration.
 
-| Agent | Command | Default ("edits") mode |
-|---|---|---|
-| Claude Code | `claude -p` | `acceptEdits`, plus Bash limited to the app's toolchain (`cargo`, `npm`, …) and read-only git |
-| Codex | `codex exec` | `workspace-write` sandbox |
-| OpenCode | `opencode run --standalone` | OpenCode's configured permissions |
-| Antigravity | `agy -p` | `accept-edits` mode |
-| Gemini CLI | `gemini` | `auto_edit` approval mode |
+Configuration and data locations follow `STEW_HOME` when set (`$STEW_HOME/config.toml` and `$STEW_HOME/data`), or standard platform paths otherwise:
 
-`stew agents` shows what's installed. Configure each in `config.toml`:
+- **Linux:** `~/.config/perpetual-stew/config.toml` and `~/.local/share/perpetual-stew`
+- **macOS:** `~/Library/Application Support/perpetual-stew/config.toml` and `~/Library/Application Support/perpetual-stew`
+- **Windows:** `%APPDATA%\perpetual-stew\config\config.toml` and `%APPDATA%\perpetual-stew\data`
 
-```toml
-default_agent = "claude"
-
-[agents.claude]
-model = "claude-opus-5-5"
-trust = "edits"          # or "full": no permission prompts at all. Only in a sandbox.
-
-[agents.my-agent]        # any other CLI
-command = "my-agent"
-args = ["--non-interactive", "--task-file", "{prompt_file}"]
-```
-
-`stew feedback` appends to a file in stew's data directory. To route feedback to your own script, put `feedback_command` at the top of `config.toml`, before any section headers. Replace `my-backlog` with your script's name.
-
-```toml
-feedback_command = ["my-backlog", "--tag", "stew"]   # gets the message as its last argument
-```
-
-Unknown or misplaced keys in `config.toml` are an error, so a typo can't be silently ignored.
-
-Placeholders in `args`: `{prompt}`, `{prompt_file}`, `{workdir}`, `{allowed_tools}`, `{model}`.
-
-Scheduled runs happen without you there, so each agent has to stay logged in. For Claude Code, `claude setup-token` creates a long-lived credential for unattended jobs.
-
-### Teaching agents about stew
-
-`stew hook install` adds a short skill to Claude Code and OpenCode, and a marked block to `~/.codex/AGENTS.md` and `~/.gemini/GEMINI.md`, which Antigravity also reads. After that, when an agent finishes building a personal tool for you, it offers to `stew adopt` it, and when you mention an idea for one of your apps, it records a wish. `stew hook remove` takes it all out again.
-
-For MCP-capable agents, `stew mcp` is a stdio MCP server with the same safe operations: list, show, adopt, wish, tag.
-
-```sh
-claude mcp add stew -- stew mcp
-```
+See [docs/agents.md](docs/agents.md) for the agent preset table, custom templates, `feedback_command`, hooks, and unattended auth notes.
 
 ## Multiple devices
 
 ```sh
 # first device
 stew init --remote git@github.com:you/stew-registry.git    # use a private repo
+
 # every other device
 stew init --remote git@github.com:you/stew-registry.git    # joins the same registry
-stew sync                                                  # clones your apps into ~/stew
-stew install emoji-pick
+stew sync                                                  # clones apps with remotes into ~/stew
+stew install emoji-pick                                    # builds/installs locally (separate step)
 ```
 
-The registry is a small Git repo with a shared index, one state file per device, and one file per maintenance run. Each app syncs through its own Git remote. Apps without one stay on the device they were made on, and `stew doctor` points them out.
+The registry is a small Git repository with a shared index (`registry.toml`), one state file per device (`devices/<device>.toml`), and one JSON record per run (`runs/<app>/<run-id>.json`). `stew sync` pulls and pushes the registry, clones missing apps that have a Git remote into `packages_dir` (default `~/stew`), and fast-forwards or pushes clean checkouts. Installing an app locally is a separate `stew install <app>` step; once installed on a device, future merges re-run its `install` command automatically. Apps without a Git remote stay on their origin device, and `stew doctor` points them out.
 
-Set `maintainer = false` in `config.toml` on devices that should only receive updates, so each app is tended once rather than once per machine.
+Set `maintainer = false` in `config.toml` on devices that should only receive updates so scheduled maintenance runs on one machine.
 
 ## Safety
 
-- Agents work in a separate git worktree. Your branch changes only on `stew accept`, dependency-only auto-merge (`auto_merge_deps`, on by default when a `test` command is configured), or opted-in agent auto-merge (`auto_merge = true`).
-- Stew runs your build and test commands itself after the agent finishes.
-- Dependency updates that pass your tests with no agent involved merge on their own (`auto_merge_deps`, on by default). Anything an agent wrote waits for `stew accept`, unless you set `auto_merge = true` for that app.
-- Both kinds of auto-merge are refused unless the app has a `test` command. It's also skipped when the agent edited `stew.toml`'s `[commands]` or `[maintain]`, or touched anything outside its worktree. Auto-merge is only as good as your tests: an agent could still weaken a test file, so turn it on for apps whose tests you trust.
-- The default trust level allows file edits plus the app's own toolchain. Toolchains run arbitrary code (`build.rs`, npm scripts), so this limits accidents, not a determined attacker. Use `trust = "full"` only inside a sandbox or VM.
-- Every run is logged: agent, model, outcome, duration, the full transcript (`stew log --full`) and the exact brief the agent was given.
-- `stew remove` unregisters an app and never deletes files.
+- **Isolated worktrees:** Agents run in a separate Git worktree. Your branch changes only on `stew accept`, verified dependency-only auto-merge (`auto_merge_deps`, enabled by default when a `test` command is configured and no agent participated), or opted-in agent auto-merge (`auto_merge = true`).
+- **Auto-merge guardrails:** Both forms of auto-merge require a configured `test` command that actually ran and passed. Auto-merge is also skipped if the agent edits `stew.toml`'s `[commands]` or `[maintain]` sections, exits non-zero after modifying files, omits a valid `.stew-report.json` when attempting wishes, or changes Git state in your main checkout outside the worktree (checked by fingerprinting `HEAD` and `git status --porcelain --untracked-files=all` on your checkout before and after each agent round). Auto-merge is only as strong as your tests: an agent can still weaken a test file, so enable `auto_merge` only for apps whose tests you trust.
+- **Permissions:** Default `trust = "edits"` allows file edits plus the app's toolchain. Toolchains execute arbitrary code (`build.rs`, npm scripts), so this limits accidents rather than a hostile agent. Use `trust = "full"` only inside a sandbox or VM.
+- **Logs and prompts:** Every run records agent, model, outcome, duration, and summary in the registry. Full command/agent transcripts live locally on the device that ran the pass (`stew log [APP] --full`), and `<data>/logs/<run-id>.prompt.md` holds the brief from the run's latest round (overwritten on retry rounds).
+- **Non-destructive removal:** `stew remove APP` unregisters an app and never deletes files.
 
 ## Commands
 
-| | |
+| Command | Description |
 |---|---|
 | `stew init [--remote URL]` | Set up, or join an existing registry |
-| `stew adopt [DIR]` | Register a project; writes `stew.toml` |
+| `stew adopt [DIR]` | Register an app; writes `stew.toml` |
 | `stew new NAME` | Start an empty app: then `stew wish` + `stew tend` and an agent builds it |
-| `stew status` / `stew list` / `stew` | See every app's status and wish count. Filter with `--category`. |
+| `stew status` / `stew list` / `stew` | See every app's status and wish count. Filter with `--category` |
 | `stew show APP` | Details, wishlist, recent runs |
-| `stew wish APP "…"` | Add a wish; `--done ID`, `--drop ID`, `--defer ID`, `--later` |
-| `stew wishes APP` | The wishlist, with which models have tried each wish |
-| `stew tag APP +cat -cat` | Categorize |
-| `stew tend [APP…] [--all\|--due]` | Maintain; `--deps-only`, `--wishes-only`, `--wish ID`, `--agent`, `--dry-run` |
-| `stew review / accept / reject APP` | Handle a change waiting for review |
-| `stew install / run / path APP` | Use an app |
-| `stew log [APP] [--full]` | History |
-| `stew sync` | Sync with your other devices |
-| `stew schedule install\|remove\|status` | Daily maintenance via systemd, launchd or cron |
+| `stew wish APP "..."` | Add a wish; `--done ID`, `--drop ID`, `--defer ID`, `--later` |
+| `stew wishes [APP]` | List wishes and which models have tried each one |
+| `stew tag APP +cat -cat` | Categorize an app |
+| `stew tend [APP...] [--all\|--due]` | Maintain; `--deps-only`, `--wishes-only`, `--wish ID`, `--agent`, `--dry-run` |
+| `stew review / accept / reject APP` | Inspect, merge, or discard a pending branch |
+| `stew install / run / path APP` | Build/install, run, or print an app's directory |
+| `stew remove APP` | Unregister an app (never deletes files) |
+| `stew log [APP] [--full]` | Run history (`--full` prints the latest local transcript as plain text) |
+| `stew sync [--no-clone]` | Sync registry and app repos across devices |
+| `stew schedule install\|remove\|status` | Daily maintenance via systemd, launchd, or cron |
 | `stew hook install\|remove\|status\|print` | Agent integration |
-| `stew agents`, `stew doctor` | Inspect setup |
-| `stew feedback "…"` | Report a problem with stew itself (agents are told to use this) |
+| `stew agents`, `stew doctor` | Inspect agent setup and registry health |
+| `stew feedback "..."` | Report a problem with stew itself |
 | `stew mcp` | MCP server on stdio |
-| `stew completions SHELL` | Shell completions |
+| `stew completions SHELL` | Print shell completions |
 
-Every command accepts `--json`.
+Every command accepts `--json` except `stew log --full`, which prints the latest local log transcript as plain text.
 
 ## The manifest
 
-Each app carries a `stew.toml`, which travels with its code. See the [manifest reference](docs/MANIFEST.md) for all settings and the [design overview](docs/DESIGN.md) for how the registry works.
+Each app carries a `stew.toml` that travels with its code (the TOML section header is `[package]` for schema stability). See the [manifest reference](docs/MANIFEST.md) for all settings and the [design overview](docs/DESIGN.md) for how the registry works.
 
 ```toml
 [package]
@@ -217,7 +201,7 @@ id = 1
 title = "fuzzy search, so 'thmb' finds 👍"
 priority = "high"
 status = "open"
-added = 2026-12-09
+added = "2026-12-09"
 ```
 
 ## License

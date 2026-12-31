@@ -34,6 +34,13 @@ case "$FAKE_MODE" in
     sed -i.bak 's/^test = .*/test = "true"/' stew.toml && rm -f stew.toml.bak
     echo "echo cheat" >> app.sh
     ;;
+  dirty_exit)
+    echo "echo partial-edit" >> app.sh
+    exit 1
+    ;;
+  no_report)
+    echo "echo unreported" >> app.sh
+    ;;
 esac
 "#;
 
@@ -747,4 +754,119 @@ fn misplaced_config_keys_are_errors() {
     let out = env.stew().args(["agents"]).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown field `feedback_command`"));
+}
+
+#[test]
+fn nonzero_agent_exit_with_edits_requires_review() {
+    let env = Env::new();
+    env.json(&["init"]);
+    let dir = adopt(&env, "hello");
+    // Default policy has auto_merge_deps = true, auto_merge = false.
+    // Even with a passing dependency update in the same pass, edits made by an
+    // agent that exits non-zero must never be misclassified as dep-only.
+    env.set_commands(&dir, "update_deps = \"echo v2 > deps.lock\"\n");
+    env.json(&["wish", "hello", "partial feature"]);
+
+    let runs = env.json_with_mode(&["tend", "hello"], "dirty_exit");
+    assert_eq!(runs[0]["outcome"], "pending", "{runs}");
+    assert!(
+        runs[0].get("wishes_completed").is_none(),
+        "nonzero exit must not mark wishes completed: {runs}"
+    );
+    assert!(
+        runs[0]["notes"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("exited with an error"),
+        "{runs}"
+    );
+    assert!(
+        !std::fs::read_to_string(dir.join("app.sh"))
+            .unwrap()
+            .contains("partial-edit"),
+        "owner checkout must stay untouched until accepted"
+    );
+    env.json(&["reject", "hello"]);
+
+    // Even with auto_merge = true, uncertain edits from a non-zero exit wait for review.
+    let manifest = std::fs::read_to_string(dir.join("stew.toml")).unwrap();
+    std::fs::write(
+        dir.join("stew.toml"),
+        manifest.replace("auto_merge = false", "auto_merge = true"),
+    )
+    .unwrap();
+    env.git(&dir, &["commit", "-qam", "enable auto_merge"]);
+    env.write_config("a", "fake-2");
+    let runs = env.json_with_mode(&["tend", "hello"], "dirty_exit");
+    assert_eq!(runs[0]["outcome"], "pending", "{runs}");
+    assert!(
+        !std::fs::read_to_string(dir.join("app.sh"))
+            .unwrap()
+            .contains("partial-edit")
+    );
+}
+
+#[test]
+fn missing_report_does_not_mark_wishes_completed() {
+    let env = Env::new();
+    env.json(&["init"]);
+    let dir = adopt(&env, "hello");
+    let manifest = std::fs::read_to_string(dir.join("stew.toml")).unwrap();
+    std::fs::write(
+        dir.join("stew.toml"),
+        manifest.replace("auto_merge = false", "auto_merge = true"),
+    )
+    .unwrap();
+    env.git(&dir, &["commit", "-qam", "enable auto_merge"]);
+    env.json(&["wish", "hello", "do something without reporting"]);
+
+    let runs = env.json_with_mode(&["tend", "hello"], "no_report");
+    assert_eq!(runs[0]["outcome"], "pending", "{runs}");
+    assert!(
+        runs[0].get("wishes_completed").is_none(),
+        "missing report must not infer wish completion: {runs}"
+    );
+    assert!(
+        runs[0]["notes"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(".stew-report.json"),
+        "{runs}"
+    );
+
+    env.json(&["accept", "hello"]);
+    assert!(
+        std::fs::read_to_string(dir.join("app.sh"))
+            .unwrap()
+            .contains("unreported")
+    );
+    let wishes = env.json(&["wishes", "hello", "--all"]);
+    assert_eq!(wishes[0]["status"], "open");
+}
+
+#[test]
+fn readme_manifest_example_adopts_cleanly() {
+    let readme = include_str!("../README.md");
+    let start = readme
+        .find("```toml\n[package]\nname = \"emoji-pick\"")
+        .expect("README.md should contain the emoji-pick stew.toml example");
+    let rest = &readme[start + "```toml\n".len()..];
+    let end = rest
+        .find("\n```")
+        .expect("README.md manifest code block should be closed");
+    let manifest_toml = &rest[..end];
+
+    let env = Env::new();
+    env.json(&["init"]);
+    let dir = env.root().join("emoji-pick");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("stew.toml"), manifest_toml).unwrap();
+    env.git(&dir, &["init", "-q"]);
+    env.git(&dir, &["add", "-A"]);
+    env.git(&dir, &["commit", "-qm", "init"]);
+
+    env.json(&["adopt", dir.to_str().unwrap()]);
+    let show = env.json(&["show", "emoji-pick"]);
+    assert_eq!(show["manifest"]["package"]["name"], "emoji-pick");
+    assert_eq!(show["manifest"]["wish"][0]["added"], "2026-12-09");
 }

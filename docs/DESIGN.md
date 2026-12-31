@@ -14,131 +14,151 @@ have and which machine it's on.
 
 ## Goals
 
-1. **Keep packages healthy.** Update dependencies and apply security fixes on a
+1. **Keep apps healthy.** Update dependencies and apply security fixes on a
    schedule, without breaking anything.
-2. **Keep packages growing.** A per-package wishlist of features an agent works
-   through over time. Wishes too hard for today's model wait for a newer one.
-3. **See and manage everything.** One registry with categories, status,
-   history and pending changes.
-4. **Every device.** The registry syncs through a git remote you own, and
-   packages are cloned and installed on each machine.
+2. **Keep apps growing.** A per-app wishlist of features an agent works through
+   over time. Wishes too hard for today's model wait for a newer one.
+3. **See and manage everything.** One registry with categories, status, history,
+   and pending changes.
+4. **Every device.** The registry syncs through a Git remote you own, apps with
+   remotes are cloned on each machine via `stew sync`, and `stew install` builds
+   and installs them locally.
 5. **Every agent.** Claude Code, Codex, OpenCode, Antigravity (`agy`), Gemini
    CLI, or any command you configure.
 
-Non-goals: hosting packages or sharing them publicly (it's a *personal*
-package manager), and running a server. Git is the transport.
+Non-goals: hosting apps or sharing them publicly (it's a *personal* app
+manager), and running a server. Git is the transport.
 
 ## Core concepts
 
 | Concept | What it is | Where it lives |
 |---|---|---|
-| **Package** | A git repository containing a `stew.toml` | anywhere on disk |
-| **Manifest** | `stew.toml`: identity, build/test/install commands, maintenance policy, wishlist | package repo (travels with the code) |
-| **Registry** | Index of packages: name, remote URL, categories | `$DATA/registry/registry.toml` (a git repo) |
-| **Device state** | Where each package is checked out on *this* machine, what's installed | `$DATA/registry/devices/<device>.toml` |
-| **Run record** | One JSON file per maintenance run | `$DATA/registry/runs/<package>/<run-id>.json` |
-| **Run log** | Local transcript of commands and agent output | `$DATA/logs/<run-id>.log` |
-| **Config** | Agents, defaults, sync remote | `$CONFIG/config.toml` (not synced: it's machine-specific) |
+| **App** | A Git repository containing a `stew.toml` (manifest section `[package]`) | anywhere on disk |
+| **Manifest** | `stew.toml`: identity, build/test/install commands, maintenance policy, wishlist | app repo (travels with the code) |
+| **Registry** | Index of apps: name, remote URL, categories | `$DATA/registry/registry.toml` (a Git repo) |
+| **Device state** | Where each app is checked out on *this* machine and what is installed | `$DATA/registry/devices/<device>.toml` |
+| **Run record** | One JSON file per maintenance run | `$DATA/registry/runs/<app>/<run-id>.json` |
+| **Run log** | Local transcript of commands and agent output (`<run-id>.log`, plus latest-round `<run-id>.prompt.md`) | `$DATA/logs/` |
+| **Config** | Agents, defaults, `packages_dir`, sync remote | `$CONFIG/config.toml` (not synced: machine-specific) |
 
-Each device tracks local checkout paths separately. To try Stew with a
+Each device tracks local checkout paths separately. To try `stew` with a
 temporary registry, follow the [30-second demo](DEMO.md).
 
 ## Tending (the maintenance loop)
 
-`stew tend <pkg>` runs one maintenance pass:
+`stew tend <app>` runs one maintenance pass:
 
 ```
 worktree on branch stew/<run-id>
   1. Update dependencies if enabled.
   2. Run the configured audit.
   3. Run the app's build and tests.
-  4. Ask the agent to handle failures, audit findings and eligible wishes.
+  4. Ask the agent to handle failures, audit findings, and eligible wishes.
   5. Verify the agent's changes and commit passing changes on the branch.
   6. Apply the app's merge policy or leave the branch for review.
 ```
 
 Safety properties:
 
-* Stew starts agents in a separate Git worktree.
+* Stew runs agents in a separate Git worktree.
 * Stew runs the verify commands itself after the agent finishes.
-* Auto-merge requires a `test` command. By default, verified dependency updates
-  that needed no agent merge automatically. Agent edits wait for review unless
-  you enable `auto_merge` in the [manifest](MANIFEST.md).
+* Auto-merge requires a configured `test` command that ran and passed. By
+  default, verified dependency updates that needed no agent merge automatically.
+  Agent edits wait for review unless you enable `auto_merge` in the
+  [manifest](MANIFEST.md).
+* Auto-merge is never used if the agent exited non-zero after modifying the
+  worktree, omitted a valid `.stew-report.json` on a wish run, edited
+  `stew.toml`'s `[commands]` or `[maintain]` sections, or changed Git state in
+  the owner's checkout outside the worktree (detected by fingerprinting `HEAD`
+  and `git status --porcelain --untracked-files=all` before and after each agent
+  round).
 * Agents run with edit-level permissions by default, not full shell access.
   `trust = "full"` is an explicit per-agent opt-in.
-* Every run is logged with agent, model, outcome, branch and duration.
+* Every run is logged with agent, model, outcome, branch, and duration.
 
 ### Wishes and "future models"
 
-A wish is a feature request kept in `stew.toml`. When an agent tries a wish and
-can't finish it (verification fails or the agent gives up), the attempt is
-recorded with the **model id** that tried. The wish then waits: it becomes
-eligible again only when you configure a different model for that agent. In
-practice, when a stronger model ships you change one line of config, and every
-deferred wish across all your packages gets another try.
+A wish is a feature request kept in `stew.toml`. Stew marks a wish `done` only
+when verification passes (without an agent error exit) and the agent explicitly
+lists the wish in `.stew-report.json`. If the agent leaves no valid report,
+attempted wishes stay `open` and the branch waits for review.
 
-Use `stew wish <pkg> "…" --later` to defer a new wish or
-`stew wish <pkg> --defer <id>` to defer an existing one.
+When an agent tries a wish and doesn't finish it (verification fails, the wish
+is omitted from `completed_wishes`, or you reject the change), the attempt is
+recorded with the **model id** that tried. The wish then waits: it becomes
+eligible again only when you configure a different model for that agent (or the
+unpinned CLI version changes). Pure execution errors where the agent fails to
+start or exits non-zero without editing the worktree are recorded as
+`agent-error` and are not held against the wish.
+
+Use `stew wish <app> "..." --later` to defer a new wish or
+`stew wish <app> --defer <id>` to defer an existing one.
 
 ## Agent integration
 
-There are two directions:
+There are two directions (see [docs/agents.md](agents.md) for full details):
 
 1. **Stew drives agents.** Each agent is a command template
-   (`args = ["-p", "{prompt}", ...]`). Presets ship for claude, codex,
-   opencode, agy and gemini. Any other agent works by adding a config entry.
-2. **Agents drive stew.** `stew hook install` teaches each agent that stew
+   (`args = ["-p", "{prompt}", ...]`). Presets ship for `claude`, `codex`,
+   `opencode`, `agy`, and `gemini`. Any other agent works by adding a config
+   entry.
+2. **Agents drive stew.** `stew hook install` teaches each agent that `stew`
    exists (a Claude/OpenCode skill, plus a marked block in `AGENTS.md` /
-   `GEMINI.md`). When the agent finishes building a personal tool it runs
-   `stew adopt`, and it can add wishes with `stew wish`. `stew mcp` is a stdio
-   MCP server exposing the same operations to any MCP-capable agent.
+   `GEMINI.md`). When the agent finishes building a personal tool it offers to
+   run `stew adopt`, and it can add wishes with `stew wish`. `stew mcp` is a
+   stdio MCP server exposing the same operations to any MCP-capable agent.
 
 ## Sync
 
-`stew sync` commits the registry, pulls with rebase and pushes to its remote.
-It clones missing packages with remotes. For existing checkouts it fetches
-changes, fast-forwards clean branches when possible and pushes local commits
-to their upstream. `stew install <pkg>` builds and installs a package locally.
-Packages without a remote stay on the device they were made on, and
-`stew doctor` warns about them.
+`stew sync` commits the registry, pulls with rebase, and pushes to its remote.
+It clones missing apps that have remotes into `packages_dir` (default `~/stew`).
+For existing checkouts it fetches changes, fast-forwards clean branches when
+possible, and pushes local commits to their upstream. `stew install <app>`
+builds and installs an app locally as a separate step. Apps without a remote
+stay on the device they were made on, and `stew doctor` warns about them.
 
 ## Scheduling
 
 `stew schedule install` writes a systemd user timer (Linux), a launchd agent
-(macOS) or prints a crontab line. The job runs `stew tend --due`, which tends
-only the packages whose `schedule` interval has elapsed.
+(macOS), or prints a crontab line. The job runs `stew tend --due`, which tends
+only the apps whose `schedule` interval has elapsed.
 
 ## CLI surface
 
 ```
 stew init [--remote URL]          set up the registry
-stew adopt [PATH]                 register a project (writes stew.toml, detects ecosystem)
-stew new NAME                     create an empty package skeleton
-stew status / list / ls           package status and wish counts (filter by category)
-stew show PKG                     details, wishlist, recent runs
-stew wish PKG "text"              add a wish; `stew wishes PKG` lists; `stew wish PKG --done ID`
-stew tag PKG +cat -cat            categorize
-stew tend [PKG|--all|--due]       run maintenance (--deps-only, --wishes-only, --dry-run, --agent)
-stew review PKG                   show a pending branch's diff
-stew accept PKG / reject PKG      merge or discard a pending branch
-stew install PKG / run PKG        build+install / run
-stew sync                         sync registry and packages across devices
+stew adopt [PATH]                 register an app (writes stew.toml, detects ecosystem)
+stew new NAME                     create an empty app skeleton
+stew status / list / ls           app status and wish counts (filter by category)
+stew show APP                     details, wishlist, recent runs
+stew wish APP "text"              add a wish; `stew wishes APP` lists; `stew wish APP --done ID`
+stew tag APP +cat -cat            categorize
+stew tend [APP|--all|--due]       run maintenance (--deps-only, --wishes-only, --dry-run, --agent)
+stew review APP                   show a pending branch's diff
+stew accept APP / reject APP      merge or discard a pending branch
+stew install APP / run APP        build+install / run
+stew sync [--no-clone]            sync registry and apps across devices
 stew schedule install|remove|status
-stew hook install|remove|status
+stew hook install|remove|status|print
 stew agents                       detected agents and their configured models
 stew doctor                       health checks
-stew log PKG                      run history
-stew remove PKG                   unregister (never deletes code)
+stew log [APP] [--full]           run history (`--full` prints the latest local log as text)
+stew remove APP                   unregister (never deletes code)
 stew mcp                          MCP server on stdio
 ```
 
-All read commands accept `--json`.
+Every command accepts `--json` except `stew log --full`.
 
-## Release plan
+## Distribution
 
-* **v0.1:** everything above except the TUI.
-* **v0.2:** TUI dashboard (`stew` with no args), desktop notifications when
+The release workflow builds separate `x86_64` and `aarch64` archives for Linux
+and macOS on [GitHub Releases](https://github.com/matchcase/perpetual-stew/releases).
+See the [installation instructions](../README.md#install) for source builds with
+Cargo. AUR and Homebrew packaging are planned.
+
+## Roadmap
+
+* **v0.1 (current):** full CLI, manifest, worktree tending, review workflow,
+  multi-device Git sync, scheduling, agent hooks, and stdio MCP server.
+* **v0.2 (planned):** interactive TUI dashboard and desktop notifications when
   changes are waiting for review.
-* The release workflow builds separate x86_64 and aarch64 archives for Linux
-  and macOS. See the [installation instructions](../README.md#install) for
-  source builds and crates.io availability. AUR and Homebrew are planned.

@@ -55,7 +55,7 @@ Managed with `stew wish`. You can also edit wishes by hand.
 | `detail` | Optional longer description for the agent. |
 | `priority` | `low`, `normal` or `high`. Higher priority goes first. |
 | `status` | `open`, `done` or `dropped`. |
-| `added`, `closed` | Dates. |
+| `added`, `closed` | Quoted ISO date strings (`"YYYY-MM-DD"`, e.g. `"2026-12-09"`). |
 
 Which models have tried a wish is recorded in the registry's run history, not
 here. That keeps the manifest stable and lets every device see the attempts.
@@ -69,6 +69,8 @@ Stew reads it, then deletes it before committing:
 { "completed_wishes": [3], "summary": "Added fuzzy search.", "notes_for_owner": "Pinned foo to 1.2: 1.3 breaks on ARM." }
 ```
 
-If an agent writes no report but verification passes, stew assumes the
-attempted wishes were completed. You still review the change before it lands,
-unless the app uses `auto_merge`.
+If an agent writes no valid report (or exits with an error after modifying
+files), stew does not infer that attempted wishes were completed. Attempted
+wishes stay `open` and the change always waits for review, even when
+`auto_merge = true`. After reviewing the diff, mark any finished wish with
+`stew wish <app> --done <id>`.

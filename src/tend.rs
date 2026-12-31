@@ -40,6 +40,26 @@ struct Report {
     notes_for_owner: Option<String>,
 }
 
+enum ReportRead {
+    Missing,
+    Invalid(String),
+    Valid(Report),
+}
+
+fn append_note(notes: &mut Option<String>, msg: impl AsRef<str>) {
+    let msg = msg.as_ref().trim();
+    if msg.is_empty() {
+        return;
+    }
+    match notes {
+        Some(existing) if !existing.is_empty() => {
+            existing.push_str("\n\n");
+            existing.push_str(msg);
+        }
+        _ => *notes = Some(msg.to_string()),
+    }
+}
+
 struct Verify {
     /// False when the package has no build or test command.
     ran: bool,
@@ -356,17 +376,19 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
 
     // 4. Agent work: fix the build, address the audit, grant wishes.
     let needs_agent = !check.passed || audit_findings.is_some() || !wishes.is_empty();
-    let mut report = Report::default();
+    let mut report_state = ReportRead::Missing;
     let mut agent_ran = false;
+    let mut agent_errored = false;
     let mut escaped = false;
     if needs_agent {
         match &agent {
             Err(e) => {
                 ui::warn(format!("no agent available: {e}"));
                 if !check.passed {
-                    run.notes = Some(format!(
-                        "dependency update broke the build and no agent could fix it: {e}"
-                    ));
+                    append_note(
+                        &mut run.notes,
+                        format!("dependency update broke the build and no agent could fix it: {e}"),
+                    );
                 }
             }
             Ok(agent) => {
@@ -389,6 +411,7 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
                         agent.label, ctx.config.agent_timeout_minutes
                     ));
                     let before = checkout_fingerprint(&repo);
+                    let wt_before = worktree_fingerprint(wt);
                     let result = run_agent(ctx, agent, &manifest, &prompt, wt, &log, &run_id);
                     if checkout_fingerprint(&repo) != before {
                         ui::fail(format!(
@@ -398,15 +421,23 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
                         ));
                         escaped = true;
                     }
+                    let wt_changed = worktree_fingerprint(wt) != wt_before;
                     match result {
-                        Ok(true) => agent_ran = true,
+                        Ok(true) => {
+                            agent_ran = true;
+                            agent_errored = false;
+                        }
                         Ok(false) => {
                             ui::warn(format!("{} exited with an error (see log)", agent.name));
-                            if !agent_ran && !git::is_dirty(wt) {
+                            if wt_changed {
+                                agent_ran = true;
+                            }
+                            if !agent_ran {
                                 run.outcome = Outcome::AgentError;
                                 run.summary = format!("{} failed to run", agent.name);
                                 return finish(ctx, run, clock).map(Some);
                             }
+                            agent_errored = true;
                         }
                         Err(e) => {
                             run.outcome = Outcome::AgentError;
@@ -421,7 +452,7 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
                     }
                     ui::warn("verification failed");
                 }
-                report = read_report(wt);
+                report_state = read_report(wt);
             }
         }
     }
@@ -429,28 +460,68 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
     // 5. Record what got done.
     let verified = check.passed;
     if escaped {
-        run.notes = Some(format!(
-            "WARNING: the owner's checkout changed while the agent was working, outside its worktree.{}",
-            run.notes
-                .as_ref()
-                .map(|n| format!("\n\n{n}"))
-                .unwrap_or_default()
-        ));
+        append_note(
+            &mut run.notes,
+            "WARNING: the owner's checkout changed while the agent was working, outside its worktree.",
+        );
     }
+    if agent_errored {
+        append_note(
+            &mut run.notes,
+            "The agent exited with an error after modifying the worktree; leaving the change for review.",
+        );
+    }
+    let missing_wish_report =
+        agent_ran && !run.wishes_attempted.is_empty() && !matches!(report_state, ReportRead::Valid(_));
     if agent_ran {
-        run.wishes_completed = if !report.completed_wishes.is_empty() {
-            report
-                .completed_wishes
-                .iter()
-                .copied()
-                .filter(|id| run.wishes_attempted.contains(id))
-                .collect()
-        } else if verified && report.summary.is_none() {
-            // The agent left no report. If it verifies, assume it did what it was asked.
-            run.wishes_attempted.clone()
-        } else {
-            vec![]
-        };
+        match &report_state {
+            ReportRead::Valid(report) => {
+                if !agent_errored {
+                    run.wishes_completed = report
+                        .completed_wishes
+                        .iter()
+                        .copied()
+                        .filter(|id| run.wishes_attempted.contains(id))
+                        .collect();
+                } else if !report.completed_wishes.is_empty() {
+                    append_note(
+                        &mut run.notes,
+                        format!(
+                            "Because the agent exited with an error, reported wishes were left open. Review the diff and mark any completed wish with `stew wish {name} --done <id>`."
+                        ),
+                    );
+                }
+                run.details = report.summary.clone();
+                if let Some(note) = &report.notes_for_owner {
+                    append_note(&mut run.notes, note);
+                }
+            }
+            ReportRead::Missing => {
+                if !run.wishes_attempted.is_empty() && verified {
+                    append_note(
+                        &mut run.notes,
+                        format!(
+                            "The agent did not write {REPORT_FILE}, so attempted wishes were left open. Review the diff and mark any completed wish with `stew wish {name} --done <id>`."
+                        ),
+                    );
+                }
+            }
+            ReportRead::Invalid(err) => {
+                if !run.wishes_attempted.is_empty() && verified {
+                    append_note(
+                        &mut run.notes,
+                        format!(
+                            "The agent wrote an invalid {REPORT_FILE} ({err}), so attempted wishes were left open. Review the diff and mark any completed wish with `stew wish {name} --done <id>`."
+                        ),
+                    );
+                } else {
+                    append_note(
+                        &mut run.notes,
+                        format!("The agent wrote an invalid {REPORT_FILE} ({err})."),
+                    );
+                }
+            }
+        }
         if !run.wishes_completed.is_empty() && verified {
             let mut wt_manifest = Manifest::load(wt).unwrap_or_else(|_| manifest.clone());
             for id in &run.wishes_completed {
@@ -469,8 +540,17 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
         if audit_findings.is_some() {
             summary.push("addressed audit findings".into());
         }
-        run.details = report.summary.clone();
-        run.notes = report.notes_for_owner.clone().or(run.notes);
+        if summary.is_empty() {
+            if let Some(detail) = &run.details {
+                summary.push(short(detail, 72));
+            } else if agent_errored {
+                summary.push("agent changes (exited with error)".into());
+            } else if missing_wish_report {
+                summary.push("agent changes (no report)".into());
+            } else {
+                summary.push("agent changes".into());
+            }
+        }
     }
     run.summary = if summary.is_empty() {
         "no changes".into()
@@ -484,6 +564,9 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
     if !changed {
         ui::ok(format!("{name}: no changes"));
         run.outcome = Outcome::NoChange;
+        if run.details.is_none() {
+            run.summary = "no changes".into();
+        }
         return finish(ctx, run, clock).map(Some);
     }
 
@@ -498,10 +581,7 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
         ));
         run.outcome = Outcome::Failed;
         let why = exec::tail_lines(&check.output, 15);
-        run.notes = Some(match run.notes.take() {
-            Some(n) => format!("{n}\n\n{why}"),
-            None => why,
-        });
+        append_note(&mut run.notes, why);
         return finish(ctx, run, clock).map(Some);
     }
 
@@ -522,18 +602,20 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
     .unwrap_or(true);
     if touched_policy && agent_ran {
         ui::warn("the change edits stew.toml's [commands] or [maintain]; leaving it for review");
-        run.notes = Some(format!(
-            "{}The agent changed stew.toml's [commands] or [maintain] section. Check that before accepting.",
-            run.notes
-                .as_ref()
-                .map(|n| format!("{n}\n\n"))
-                .unwrap_or_default()
-        ));
+        append_note(
+            &mut run.notes,
+            "The agent changed stew.toml's [commands] or [maintain] section. Check that before accepting.",
+        );
     }
     let policy = &manifest.maintain;
     let wants_auto = policy.auto_merge || (policy.auto_merge_deps && !agent_ran);
-    let can_auto =
-        wants_auto && manifest.commands.test.is_some() && check.ran && !touched_policy && !escaped;
+    let can_auto = wants_auto
+        && manifest.commands.test.is_some()
+        && check.ran
+        && !touched_policy
+        && !escaped
+        && !agent_errored
+        && !missing_wish_report;
     if policy.auto_merge && manifest.commands.test.is_none() {
         ui::warn(
             "auto_merge is on but the package has no test command; leaving the change for review",
@@ -565,20 +647,53 @@ pub fn tend(ctx: &mut Ctx, name: &str, opts: &Options) -> Result<Option<Run>> {
         }
     }
     run.outcome = Outcome::Pending;
-    ui::ok(format!("{name}: {} (verified)", run.summary));
+    let status_label = if check.ran {
+        "verified"
+    } else {
+        "unverified: no build or test command"
+    };
+    ui::ok(format!("{name}: {} ({status_label})", run.summary));
     ui::note(format!(
         "review with `stew review {name}`, then `stew accept {name}` or `stew reject {name}`"
     ));
     finish(ctx, run, clock).map(Some)
 }
 
-/// HEAD plus the porcelain status: changes if anything writes to the checkout.
+/// HEAD plus the porcelain status of the owner's checkout: detects Git-visible
+/// changes made outside the worktree.
 fn checkout_fingerprint(repo: &Path) -> String {
     format!(
         "{}\n{}",
         git::head(repo).unwrap_or_default(),
         git::git(repo, &["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default()
     )
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// HEAD, porcelain status, tracked diff, and untracked file hashes for a
+/// worktree, used to detect whether an agent round modified files even if
+/// `update_deps` dirtied the worktree beforehand.
+fn worktree_fingerprint(wt: &Path) -> String {
+    let mut fp = format!(
+        "{}\n{}\n{}",
+        git::head(wt).unwrap_or_default(),
+        git::git(wt, &["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default(),
+        git::git(wt, &["diff", "HEAD"]).unwrap_or_default(),
+    );
+    for rel in untracked(wt) {
+        if let Ok(bytes) = std::fs::read(wt.join(&rel)) {
+            fp.push_str(&format!("\nU:{rel}:{}:{:016x}", bytes.len(), fnv1a64(&bytes)));
+        }
+    }
+    fp
 }
 
 fn short(s: &str, max: usize) -> String {
@@ -653,14 +768,18 @@ fn run_agent(
     Ok(out.success)
 }
 
-fn read_report(wt: &Path) -> Report {
+fn read_report(wt: &Path) -> ReportRead {
     let path = wt.join(REPORT_FILE);
-    let report = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let result = match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<Report>(&text) {
+            Ok(report) => ReportRead::Valid(report),
+            Err(err) => ReportRead::Invalid(err.to_string()),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ReportRead::Missing,
+        Err(err) => ReportRead::Invalid(err.to_string()),
+    };
     let _ = std::fs::remove_file(path);
-    report
+    result
 }
 
 fn commit_message(name: &str, run: &Run, wishes: &[Wish]) -> String {

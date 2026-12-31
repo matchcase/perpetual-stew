@@ -336,4 +336,23 @@ mod tests {
         let m: Manifest = toml::from_str("[package]\nname = \"x\"\n").unwrap();
         assert!(m.maintain.deps && m.maintain.wishes && !m.maintain.auto_merge);
     }
+
+    #[test]
+    fn readme_manifest_example_parses() {
+        let readme = include_str!("../README.md");
+        let start = readme
+            .find("```toml\n[package]\nname = \"emoji-pick\"")
+            .expect("README.md should contain the emoji-pick stew.toml example");
+        let rest = &readme[start + "```toml\n".len()..];
+        let end = rest
+            .find("\n```")
+            .expect("README.md manifest code block should be closed");
+        let m = Manifest::parse(&rest[..end]).expect("README.md manifest example must parse");
+        assert_eq!(m.package.name, "emoji-pick");
+        assert_eq!(m.wishes.len(), 1);
+        assert_eq!(
+            m.wishes[0].added,
+            NaiveDate::from_ymd_opt(2026, 12, 9).unwrap()
+        );
+    }
 }
