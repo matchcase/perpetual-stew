@@ -214,7 +214,7 @@ fn feedback(text: &str, json: bool) -> Result<()> {
             use std::io::Write;
             writeln!(
                 f,
-                "- [ ] {} — {message}",
+                "- [ ] {} - {message}",
                 Local::now().format("%Y-%m-%d %H:%M")
             )?;
             path.display().to_string()

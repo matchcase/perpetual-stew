@@ -121,7 +121,7 @@ Rust crate dependencies (from Cargo.lock):
 Verbatim third-party license & NOTICE texts (ISC / BSD / Unicode / NOTICE):
 ===========================================================================
 
---- is_ci 1.2.0 (ISC) — LICENSE ---
+--- is_ci 1.2.0 (ISC) - LICENSE ---
 The ISC License
 
 Copyright (c) Kat Marchán and other contributors.
@@ -138,7 +138,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.Apache License
 
---- option-ext 0.2.0 (MPL-2.0) — LICENSE.txt ---
+--- option-ext 0.2.0 (MPL-2.0) - LICENSE.txt ---
 Mozilla Public License Version 2.0
 ==================================
 
@@ -513,7 +513,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
---- unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0) — LICENSE-APACHE ---
+--- unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0) - LICENSE-APACHE ---
 Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
@@ -691,7 +691,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
---- unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0) — LICENSE-MIT ---
+--- unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0) - LICENSE-MIT ---
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the
@@ -716,7 +716,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
---- unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0) — LICENSE-UNICODE ---
+--- unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0) - LICENSE-UNICODE ---
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE

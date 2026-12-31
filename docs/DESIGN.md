@@ -1,4 +1,4 @@
-# Perpetual Stew — design
+# Perpetual Stew: design
 
 > A perpetual stew is a pot that is never emptied: you keep adding to it and it
 > keeps cooking. `stew` keeps the small apps your agents built for you alive the

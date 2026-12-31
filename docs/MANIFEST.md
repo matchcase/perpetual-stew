@@ -42,7 +42,7 @@ Build and test each time out after 20 minutes.
 | `deps` | `true` | Update dependencies during `tend`. |
 | `wishes` | `true` | Work on wishes during `tend`. |
 | `wishes_per_run` | `1` | How many wishes one run attempts. |
-| `notes` | — | Standing instructions included in every agent brief, e.g. `"no new dependencies"` or `"keep the UI keyboard-only"`. |
+| `notes` | none | Standing instructions included in every agent brief, e.g. `"no new dependencies"` or `"keep the UI keyboard-only"`. |
 
 ## `[[wish]]`
 
